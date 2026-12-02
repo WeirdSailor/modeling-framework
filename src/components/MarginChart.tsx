@@ -371,7 +371,7 @@ export function MarginChart({
     for (const draft of activeDrafts) {
       const overlay = applyDraftToBaseline(
         sp, sp.emx, sp.eol, sp.emi,
-        draft.actions, alreadyModelled, units
+        draft.actions, alreadyModelled, units, promotedActions
       )
 
       const spCovered = (slotIdx: number) =>

@@ -1,5 +1,5 @@
 import type { BMUnit, SettlementPeriodData, ModellingAction } from '@/models/types'
-import { actionTypeOf, covers, marginDelta } from '@/utils/actionEffects'
+import { actionTypeOf, covers, marginDelta, effectiveActionsAt } from '@/utils/actionEffects'
 
 // Returns true if the unit has a non-trivial PN (> 1 MW) in the given SP.
 // Does not account for modelling actions — use computeAggregates for the full picture.
@@ -42,7 +42,7 @@ export function computeAggregates(
   }
 
   const seen = new Set<string>()
-  for (const action of actions) {
+  for (const action of effectiveActionsAt(actions, spNum)) {
     if (!covers(action, spNum) || seen.has(action.bmUnitId)) continue
     seen.add(action.bmUnitId)
     const d = marginDelta(action, sp, unitMap.get(action.bmUnitId))
@@ -69,8 +69,17 @@ export function applyDraftToBaseline(
   baseEmi: number,
   draftActions: ModellingAction[],
   alreadyModelled: Set<string>,
-  units: BMUnit[]
+  units: BMUnit[],
+  promotedActions?: ModellingAction[],
 ): { emx: number; eol: number; emi: number; margin: number } {
+  if (promotedActions && draftActions.some(action => actionTypeOf(action) === 'extend')) {
+    const before = computeAggregates(sp, promotedActions, units)
+    const after = computeAggregates(sp, [...promotedActions, ...draftActions], units)
+    const emx = baseEmx + after.emx - before.emx
+    const eol = baseEol + after.eol - before.eol
+    const emi = baseEmi + after.emi - before.emi
+    return { emx, eol, emi, margin: emx - sp.demand }
+  }
   const unitMap = buildUnitMap(units)
   const spNum = sp.settlementPeriod
 

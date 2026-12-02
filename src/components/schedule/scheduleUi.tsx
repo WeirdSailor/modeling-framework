@@ -19,10 +19,18 @@ export function fmtMw(n: number): string {
   return Math.round(n).toLocaleString()
 }
 
+/** Compact UTC date/time, matching Schedule's From / To controls. */
+export function scheduleTimeLabel(time: string): string {
+  const date = new Date(time)
+  if (!Number.isFinite(date.getTime())) return '—'
+  const iso = date.toISOString()
+  return `${iso.slice(8, 10)}|${iso.slice(11, 16)}`
+}
+
 /** "DD|HH:MM" for a window slot index, same format as DraftDetails. */
 export function slotLabel(slot: number, periods: SettlementPeriodData[]): string {
   const sp = periods.find(s => s.settlementPeriod === slot)
-  return sp ? `${sp.startTime.slice(8, 10)}|${sp.startTime.slice(11, 16)}` : `SP ${slot}`
+  return sp ? scheduleTimeLabel(sp.startTime) : `SP ${slot}`
 }
 
 export function ActionChip({ type }: { type: ActionType }) {
@@ -38,6 +46,7 @@ export function describeChange(
   if (!sp) return '—'
   const v = slotValues(action.bmUnitId, sp, unit)
   switch (actionTypeOf(action)) {
+    case 'extend': return `hold ${fmtMw(action.outputLevel)} MW past desync`
     case 'start':    return `off → ${fmtMw(action.outputLevel)} MW`
     case 'deload':   return `${fmtMw(v.pn)} → SEL ${fmtMw(v.sel)} MW`
     case 'deloadZero': return `${fmtMw(v.pn)} → 0 MW`
@@ -47,3 +56,5 @@ export function describeChange(
     case 'allocate': return `${fmtMw(action.serviceCapacityMw ?? Math.max(0, v.mel - v.pn))} MW → ${action.allocatedService ?? 'service'}`
   }
 }
+
+export const inertiaTime = (time: string) => new Date(time).toLocaleString('en-GB', { timeZone: 'Europe/London', day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' })

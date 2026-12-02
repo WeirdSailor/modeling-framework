@@ -14,6 +14,7 @@ export interface BMUnit {
   // Price tiers (£/MWh) — fake placeholder until offer data is available
   priceToSel?: number; // highest offer tier price on the way to SEL output
   priceToMel?: number; // highest offer tier price on the way to MEL output
+  declaredSyncTimes?: string[]; // optional authoritative sync timestamps; not supplied by the current feed
 }
 
 export interface SettlementPeriodData {
@@ -51,13 +52,14 @@ export const OPERATION_TYPE_LABELS: Record<OperationType, string> = {
 }
 
 // Scheduling action types (Docs/superpowers/specs/2026-11-21-scheduling-actions-design.md).
-export type ActionType = 'start' | 'deload' | 'deloadZero' | 'desync' | 'capacity' | 'unusable' | 'allocate'
+export type ActionType = 'start' | 'deload' | 'deloadZero' | 'desync' | 'capacity' | 'unusable' | 'allocate' | 'extend'
 
-// Legacy B/C pickers retain their existing four actions; Type A chooses all seven in its popup.
+// Legacy B/C pickers retain their existing four actions; Type A also supports extended actions and mixed Inertia plans.
 export const ACTION_TYPES: ActionType[] = ['start', 'deload', 'desync', 'capacity']
 
 export const ACTION_TYPE_LABELS: Record<ActionType, string> = {
   start:    'Sync',
+  extend:   'Extend',
   deload:   'Deload to SEL',
   deloadZero: 'Deload to 0',
   desync:   'Desync',
@@ -74,6 +76,8 @@ export interface ModellingAction {
   reasonCode: 'MARGIN' | 'RECOVERY_RESERVE' | 'FREQ_CONTROL_RESERVE' | 'GENERAL_RESERVE' | 'CONTINGENCY_RESERVE' | 'RESPONSE' | 'INERTIA' | 'VOLTAGE';
   operationType?: OperationType;
   actionType?: ActionType;         // undefined = 'start' (every draft created before Scheduling Actions)
+  schedulingReference?: { time: string; live: boolean }; // historical clock or live planning clock
+  schedulingContext?: 'inertia'; // retains timing validation even if the reason is edited
   allocatedService?: ServiceType;
   serviceCapacityMw?: number;      // contracted SR/QR MW; zero for Flag Unusable, without changing generation
   timestamp: Date;
@@ -83,7 +87,7 @@ export interface ModellingAction {
 export type WorkingPlanAction = ModellingAction & { note?: string }
 
 export type WorkingPlanPatch = Partial<Pick<
-  WorkingPlanAction, 'fromPeriod' | 'toPeriod' | 'outputLevel' | 'reasonCode' | 'operationType' | 'note'
+  WorkingPlanAction, 'actionType' | 'fromPeriod' | 'toPeriod' | 'outputLevel' | 'reasonCode' | 'operationType' | 'note'
 >>
 
 export const USERS = ['ANSE', 'NSE', 'OSM', 'OEM', 'NBE', 'TSM', 'TSE'] as const

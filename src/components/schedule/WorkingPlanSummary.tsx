@@ -8,14 +8,16 @@ import type {
   ActionType, AreaRequirementRow, BMUnit, ModellingAction, OperationType, SettlementPeriodData,
   WorkingPlanAction, WorkingPlanPatch,
 } from '@/models/types'
-import { ACTION_TYPES, OPERATION_TYPE_LABELS } from '@/models/types'
+import { ACTION_TYPES, ACTION_TYPE_LABELS, OPERATION_TYPE_LABELS } from '@/models/types'
 import { actionTypeOf, changeMw, covers } from '@/utils/actionEffects'
+import { inertiaActionAssessment } from '@/utils/inertiaScheduling'
+import { unitAreaContribution } from '@/utils/areaAggregates'
 import { applyDraftToBaseline } from '@/utils/margin'
-import { ActionChip, REASON_LABEL, describeChange, fmtMw, slotLabel } from './scheduleUi'
+import { ActionChip, REASON_LABEL, describeChange, fmtMw, slotLabel, inertiaTime, scheduleTimeLabel } from './scheduleUi'
 
 const OPERATION_TYPES = Object.keys(OPERATION_TYPE_LABELS) as OperationType[]
 const REASON_CODES = Object.keys(REASON_LABEL) as ModellingAction['reasonCode'][]
-const DIMMED_OUTPUT: Record<ActionType, string> = { start: '', deload: 'SEL', deloadZero: '0', desync: '0', capacity: '—', unusable: '—', allocate: '—' }
+const DIMMED_OUTPUT: Record<ActionType, string> = { extend: '', start: '', deload: 'SEL', deloadZero: '0', desync: '0', capacity: '—', unusable: '—', allocate: '—' }
 
 interface Props {
   plan: WorkingPlanAction[]
@@ -25,6 +27,7 @@ interface Props {
   planWindow: { fromPeriod: number; toPeriod: number }
   reservePct: number
   generalReserveRequirements: AreaRequirementRow[]
+  inertiaMode?: boolean
   onUpdate: (bmUnitId: string, patch: WorkingPlanPatch) => void
   onRemove: (bmUnitId: string) => void
   onClear: () => void
@@ -33,13 +36,13 @@ interface Props {
 
 export default function WorkingPlanSummary({
   plan, settlementPeriods, units, promotedActions, planWindow, reservePct, generalReserveRequirements,
-  onUpdate, onRemove, onClear, onCommit,
+  inertiaMode, onUpdate, onRemove, onClear, onCommit,
 }: Props) {
   const unitById = useMemo(() => new Map(units.map(u => [u.bmUnitId, u])), [units])
   const spBySlot = useMemo(() => new Map(settlementPeriods.map(sp => [sp.settlementPeriod, sp])), [settlementPeriods])
 
   const totals = useMemo(() => {
-    const t: Record<ActionType, number> = { start: 0, deload: 0, deloadZero: 0, desync: 0, capacity: 0, unusable: 0, allocate: 0 }
+    const t: Record<ActionType, number> = { extend: 0, start: 0, deload: 0, deloadZero: 0, desync: 0, capacity: 0, unusable: 0, allocate: 0 }
     for (const a of plan) {
       const sp = spBySlot.get(a.fromPeriod)
       if (sp) t[actionTypeOf(a)] += changeMw(actionTypeOf(a), a.bmUnitId, sp, unitById.get(a.bmUnitId))
@@ -58,7 +61,7 @@ export default function WorkingPlanSummary({
       const alreadyModelled = new Set<string>()
       for (const [u, pn] of Object.entries(sp.pn)) if (pn > 1) alreadyModelled.add(u)
       for (const a of promotedActions) if (covers(a, n)) alreadyModelled.add(a.bmUnitId)
-      const withPlan = applyDraftToBaseline(sp, sp.emx, sp.eol, sp.emi, plan, alreadyModelled, units)
+      const withPlan = applyDraftToBaseline(sp, sp.emx, sp.eol, sp.emi, plan, alreadyModelled, units, promotedActions)
       before = Math.min(before, sp.emx - tr2)
       after = Math.min(after, withPlan.emx - tr2)
     }
@@ -75,12 +78,12 @@ export default function WorkingPlanSummary({
       <div className="schedule-section-head">
         <strong>Working plan</strong>
         <span className="schedule-hint">{plan.length} action{plan.length === 1 ? '' : 's'}</span>
-        {ACTION_TYPES.filter(t => plan.some(a => actionTypeOf(a) === t)).map(t => (
+        {(inertiaMode ? [] : ACTION_TYPES).filter(t => plan.some(a => actionTypeOf(a) === t)).map(t => (
           <span key={t} style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
             <ActionChip type={t} /> <span className="mono">{signed(totals[t])} MW</span>
           </span>
         ))}
-        {worst && plan.length > 0 && (
+        {!inertiaMode && worst && plan.length > 0 && (
           <span className="schedule-hint">
             Worst margin in window: {signed(worst.before)} → <strong style={{ color: worst.after < 0 ? '#ef4444' : '#22c55e' }}>{signed(worst.after)} MW</strong>
           </span>
@@ -99,7 +102,7 @@ export default function WorkingPlanSummary({
           <table className="data-table">
             <thead>
               <tr>
-                <th>BMU</th><th>Action</th><th>Change</th><th>From</th><th>To</th>
+                <th>BMU</th><th>Action</th>{inertiaMode && <><th>Inertia</th><th>Next sync</th><th>Latest end</th></>}<th>Change</th><th>From</th><th>To</th>
                 <th>Output</th><th>Reason</th><th>Event</th><th>Note</th><th />
               </tr>
             </thead>
@@ -107,7 +110,8 @@ export default function WorkingPlanSummary({
               {plan.map(a => {
                 const type = actionTypeOf(a)
                 const unit = unitById.get(a.bmUnitId)
-                const name = unit?.nationalGridBmUnit ?? a.bmUnitId
+                const name = (unit?.nationalGridBmUnit ?? a.bmUnitId).replace(/_[A-Z]$/, '')
+                const timing = inertiaMode && unit ? inertiaActionAssessment(a, unit, settlementPeriods, promotedActions) : undefined
                 return (
                   <tr key={a.bmUnitId}>
                     <td>
@@ -116,7 +120,17 @@ export default function WorkingPlanSummary({
                         <span className="site-sub">{unit?.gspGroup ?? ''}</span>
                       </div>
                     </td>
-                    <td><ActionChip type={type} /></td>
+                    <td>{inertiaMode && (type === 'start' || type === 'extend') ? (
+                      <select aria-label={`Action for ${name}`} className="reason-select" value={type}
+                        onChange={e => onUpdate(a.bmUnitId, { actionType: e.target.value as ActionType, operationType: e.target.value === 'extend' ? 'DD' : 'ADS' })}>
+                        {(['extend', 'start'] as const).map(option => <option key={option} value={option}>{ACTION_TYPE_LABELS[option]}</option>)}
+                      </select>
+                    ) : <ActionChip type={type} />}</td>
+                    {inertiaMode && <>
+                      <td className="mono">{spBySlot.get(a.fromPeriod) ? unitAreaContribution(a.bmUnitId, 'inertia', spBySlot.get(a.fromPeriod)!, units).toLocaleString('en-GB', { maximumFractionDigits: 2 }) : '—'}</td>
+                      <td className="time-col">{timing?.nextSync ? <>{scheduleTimeLabel(timing.nextSync.time)}{timing.nextSync.source !== 'PN inferred' && <div className="schedule-hint">{timing.nextSync.source}</div>}</> : 'Unknown'}</td>
+                      <td className="time-col">{timing?.latestEnd ? inertiaTime(timing.latestEnd) : 'Unverified'}</td>
+                    </>}
                     <td className="mono">{describeChange(a, spBySlot.get(a.fromPeriod), unit)}</td>
                     <td>
                       <select className="reason-select" value={a.fromPeriod}
@@ -139,7 +153,7 @@ export default function WorkingPlanSummary({
                       </select>
                     </td>
                     <td>
-                      {type === 'start' ? (
+                      {(type === 'start' || type === 'extend') ? (
                         <input type="number" className="reason-select" style={{ width: 80 }} min={0} value={a.outputLevel}
                           onChange={e => { const v = Number(e.target.value); if (!Number.isNaN(v)) onUpdate(a.bmUnitId, { outputLevel: Math.max(0, v) }) }} />
                       ) : (

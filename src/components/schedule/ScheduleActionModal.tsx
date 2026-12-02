@@ -6,12 +6,14 @@ import ScheduleActionSelect, { type ScheduleActionChoice } from './ScheduleActio
 
 interface Props {
   unitCount: number
+  preserveUnitActions?: boolean
+  actionSummary?: string
   onAction: (action: ScheduleActionChoice, service?: ServiceType) => string | null
   onClose: () => void
 }
 
-export default function ScheduleActionModal({ unitCount, onAction, onClose }: Props) {
-  const [action, setAction] = useState<ScheduleActionChoice | ''>('')
+export default function ScheduleActionModal({ unitCount, onAction, onClose, preserveUnitActions, actionSummary }: Props) {
+  const [action, setAction] = useState<ScheduleActionChoice | ''>(preserveUnitActions ? 'perUnit' : '')
   const [error, setError] = useState<string | null>(null)
   const [service, setService] = useState<ServiceType | ''>('')
 
@@ -42,7 +44,8 @@ export default function ScheduleActionModal({ unitCount, onAction, onClose }: Pr
         <p id="schedule-action-title" style={{ margin: 0, fontSize: 13.5, color: 'var(--text)', fontWeight: 600 }}>
           Action for {unitCount} unit{unitCount === 1 ? '' : 's'}
         </p>
-        <ScheduleActionSelect value={action} onChange={value => { setAction(value); setError(null) }} />
+        {actionSummary && <p className="schedule-hint" style={{ margin: 0 }}>{actionSummary}</p>}
+        <ScheduleActionSelect allowPerUnit={preserveUnitActions} value={action} onChange={value => { setAction(value); setError(null) }} />
         {action === 'allocateToService' && (
           <label style={{ display: 'flex', flexDirection: 'column', gap: 4, fontSize: 12, color: 'var(--text-muted)' }}>
             Service

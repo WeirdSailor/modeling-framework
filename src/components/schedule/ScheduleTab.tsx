@@ -9,11 +9,12 @@ import type { ActionType, AreaRequirementRow, ModellingAction, WorkingPlanAction
 import type { TweakState } from '@/components/ConfigPanel'
 import { UnitAvailabilityFilters, UnitAvailabilityCards } from '@/components/UnitAvailabilityFilters'
 import { classifyCandidates, candidateCards, matchesCandidateCard, type ScheduleFilters } from '@/utils/candidateFilters'
+import { buildInertiaOpportunities } from '@/utils/inertiaScheduling'
 import { actionTypeOf } from '@/utils/actionEffects'
 import { buildCandidateRows } from './candidates'
 import { candidateGroupAction, matchesCandidateGroup, type CandidateGroup } from './candidateGroups'
 import type { PickerProps } from './pickerTypes'
-import { fmtMw, slotLabel } from './scheduleUi'
+import { slotLabel } from './scheduleUi'
 import PickerTypeFirst from './PickerTypeFirst'
 import PickerUnitsFirst from './PickerUnitsFirst'
 import PickerTabs from './PickerTabs'
@@ -27,6 +28,9 @@ const EMPTY_REQS: AreaRequirementRow[] = []
 
 interface Props {
   picker: TweakState['schedulePicker']
+  candidateGroup: CandidateGroup
+  onCandidateGroupChange: (group: CandidateGroup) => void
+  historical?: boolean
   scenario: string
   filters: ScheduleFilters
   onFiltersChange: (filters: ScheduleFilters) => void
@@ -34,6 +38,7 @@ interface Props {
   reservePct: number
   reasonCode: ModellingAction['reasonCode']
   solveMw: number | null
+  solveUnit?: string
   showOnCharts: boolean
   onToggleShowOnCharts: () => void
   onWindowEdited: () => void
@@ -42,8 +47,8 @@ interface Props {
 }
 
 export default function ScheduleTab({
-  picker, scenario, filters, onFiltersChange, voltageArea, reservePct, reasonCode,
-  solveMw, showOnCharts, onToggleShowOnCharts, onWindowEdited, onAdded, onCommitted,
+  picker, candidateGroup, onCandidateGroupChange, historical = false, scenario, filters, onFiltersChange, voltageArea, reservePct, reasonCode,
+  solveMw, solveUnit = 'MW', showOnCharts, onToggleShowOnCharts, onWindowEdited, onAdded, onCommitted,
 }: Props) {
   const currentUser       = useModellingStore(s => s.currentUser)
   const units             = useModellingStore(s => s.units)
@@ -62,9 +67,10 @@ export default function ScheduleTab({
 
   const [actionByUser, setActionByUser] = useState<Record<string, ActionType>>({})
   const activeAction = actionByUser[currentUser] ?? 'start'
-  const [candidateGroupByUser, setCandidateGroupByUser] = useState<Record<string, CandidateGroup>>({})
-  const candidateGroup = candidateGroupByUser[currentUser] ?? 'syncs'
   const includeAllFuelTypes = picker === 'typeFirst' && ['all', 'inertia', 'pullback'].includes(candidateGroup)
+  const inertiaMode = picker === 'typeFirst' && candidateGroup === 'inertia'
+  const inertiaPlanMode = inertiaMode || plan.some(action => actionTypeOf(action) === 'extend' || action.schedulingContext === 'inertia')
+  const [inertiaOption, setInertiaOption] = useState<'all' | 'extend' | 'start'>('all')
   const [committing, setCommitting] = useState(false)
 
   const promotedActions = useMemo(
@@ -72,17 +78,19 @@ export default function ScheduleTab({
     [drafts],
   )
   const promotedUnitIds = useMemo(() => new Set(promotedActions.map(a => a.bmUnitId)), [promotedActions])
+  const opportunities = useMemo(() => inertiaMode ? buildInertiaOpportunities(units, settlementPeriods, promotedActions, planWindow, { time: historical ? settlementPeriods[0]?.startTime : new Date().toISOString(), live: !historical }) : [], [units, settlementPeriods, promotedActions, planWindow, inertiaMode, historical])
+  const opportunityById = useMemo(() => new Map(opportunities.map(row => [row.bmUnitId, row])), [opportunities])
   const firstSp = settlementPeriods.find(sp => sp.settlementPeriod === planWindow.fromPeriod)
   const candidates = useMemo(
-    () => buildCandidateRows({ units, sp: firstSp, settlementPeriods, planWindow, promotedUnitIds, scenario, voltageArea, includeAllFuelTypes }),
-    [units, firstSp, settlementPeriods, planWindow, promotedUnitIds, scenario, voltageArea, includeAllFuelTypes],
+    () => buildCandidateRows({ units, sp: firstSp, settlementPeriods, planWindow, promotedUnitIds: inertiaMode ? new Set() : promotedUnitIds, scenario, voltageArea, includeAllFuelTypes }),
+    [units, firstSp, settlementPeriods, planWindow, promotedUnitIds, scenario, voltageArea, includeAllFuelTypes, inertiaMode],
   )
   const availableTypes = useMemo(() => [...new Set(candidates.map(row => row.fuelType))].sort(), [candidates])
   const classified = useMemo(
     () => classifyCandidates(candidates, filters, unitServices),
     [candidates, filters, unitServices],
   )
-  const scopedRows = picker === 'typeFirst' ? classified.filter(row => matchesCandidateGroup(row, candidateGroup))
+  const scopedRows = picker === 'typeFirst' ? classified.filter(row => matchesCandidateGroup(row, candidateGroup) && (!inertiaMode || (opportunityById.has(row.bmUnitId) && (inertiaOption === 'all' || opportunityById.get(row.bmUnitId)?.option === inertiaOption))))
     : picker === 'tabs' ? classified.filter(row => row.qualifies.includes(activeAction)) : classified
   const cards = candidateCards(scopedRows)
   const rows = (picker === 'typeFirst' ? scopedRows : classified).filter(row => matchesCandidateCard(row, filters.selectedCard))
@@ -114,6 +122,16 @@ export default function ScheduleTab({
     timeLabel,
     onAdd: items => {
       const visibleById = new Map(rows.map(row => [row.bmUnitId, row]))
+      if (inertiaMode) {
+        const actions = items.flatMap(item => {
+          const row = visibleById.get(item.bmUnitId)
+          const opportunity = opportunityById.get(item.bmUnitId)
+          return row?.category === 'usable' && opportunity && opportunity.option === item.actionType && opportunity.errors.length === 0 && !inPlan.has(item.bmUnitId) ? [opportunity.action] : []
+        })
+        const n = addToWorkingPlan(actions.map(action => ({ ...action, actionType: action.actionType! })), 'INERTIA')
+        if (n > 0) onAdded(n)
+        return
+      }
       const valid = items.filter(item => {
         const row = visibleById.get(item.bmUnitId)
         return row?.category === 'usable' && row.qualifies.includes(item.actionType) && !inPlan.has(item.bmUnitId)
@@ -128,7 +146,7 @@ export default function ScheduleTab({
     <div className="schedule-tab">
       {solveMw !== null && (
         <div className="schedule-bar">
-          <span className="schedule-shortfall">{fmtMw(solveMw)} MW shortfall</span>
+          <span className="schedule-shortfall">{solveMw.toLocaleString('en-GB', { maximumFractionDigits: 2 })} {solveUnit} shortfall</span>
         </div>
       )}
 
@@ -173,7 +191,11 @@ export default function ScheduleTab({
         />
         {picker === 'typeFirst' && <PickerTypeFirst key={currentUser} {...pickerProps}
           candidateGroup={candidateGroup}
-          onCandidateGroupChange={group => setCandidateGroupByUser(prev => ({ ...prev, [currentUser]: group }))}
+          onCandidateGroupChange={onCandidateGroupChange}
+          inertiaOpportunities={opportunityById}
+          periods={settlementPeriods}
+          inertiaOption={inertiaOption}
+          onInertiaOptionChange={setInertiaOption}
         />}
         {picker === 'unitsFirst' && <PickerUnitsFirst key={currentUser} {...pickerProps} />}
         {picker === 'tabs' && <PickerTabs key={currentUser} {...pickerProps} />}
@@ -182,6 +204,7 @@ export default function ScheduleTab({
       <section className="schedule-section schedule-working-plan">
         <WorkingPlanSummary
           plan={plan}
+          inertiaMode={inertiaPlanMode}
           settlementPeriods={settlementPeriods}
           units={units}
           promotedActions={promotedActions}
@@ -198,13 +221,15 @@ export default function ScheduleTab({
       {committing && picker === 'typeFirst' && (
         <ScheduleActionModal
           unitCount={plan.length}
+          preserveUnitActions={inertiaPlanMode}
+          actionSummary={inertiaPlanMode ? 'Promote the actions and individual windows shown in the working plan. Timing is checked again before promotion.' : undefined}
           onClose={() => setCommitting(false)}
           onAction={(choice, service) => {
-            const selected = SCHEDULE_ACTION_CHOICES.find(item => item.id === choice)!
-            const name = service && selected.actionType === 'allocate' ? `${selected.label} · ${service}` : selected.label
+            const selected = SCHEDULE_ACTION_CHOICES.find(item => item.id === choice)
+            const name = !selected ? 'Inertia working plan' : service && selected.actionType === 'allocate' ? `${selected.label} · ${service}` : selected.label
             let id: string | null
             try {
-              id = commitWorkingPlan(name, '', filters, selected.actionType, service)
+              id = commitWorkingPlan(name, '', filters, selected?.actionType, service)
             } catch (error) {
               return error instanceof Error ? error.message : 'Could not promote the selected units.'
             }

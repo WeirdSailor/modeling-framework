@@ -3,12 +3,13 @@
 import { useMemo, useRef, useState, useEffect } from 'react'
 import {
   ComposedChart, Area, Line, XAxis, YAxis, Tooltip, Legend,
-  ReferenceArea, ReferenceLine, CartesianGrid, ResponsiveContainer,
+  ReferenceArea, ReferenceLine, ReferenceDot, CartesianGrid, ResponsiveContainer,
 } from 'recharts'
 import type { TooltipContentProps, TooltipPayloadEntry } from 'recharts'
 import { applyDraftToAreaBaseline } from '@/utils/areaAggregates'
 import type { SettlementPeriodData, DraftPlan, BMUnit, AreaRequirementRow } from '@/models/types'
 import type { AreaConfig } from '@/config/areas'
+import type { InertiaEvent } from '@/utils/inertiaEvents'
 
 // ── Theme (mirrors MarginChart) ───────────────────────────────────────────────
 
@@ -91,6 +92,11 @@ function makeTooltip(area: AreaConfig, activeDrafts: DraftPlan[], t: ChartTheme,
         <p style={{ color: gapColor, fontWeight: 600, margin: '4px 0 0' }}>
           Gap: {gapSign}{Math.round(gap).toLocaleString()} {area.unit}
         </p>
+        {area.id === 'inertia' && raw.nationalDemand != null && (
+          <p style={{ color: '#3b82f6', margin: '4px 0 0' }}>
+            National demand: {Math.round(raw.nationalDemand).toLocaleString()} MW
+          </p>
+        )}
         {activeDrafts.map(draft => {
           const val = raw[draft.id]
           if (val == null) return null
@@ -139,6 +145,9 @@ interface AreaChartProps {
   chartInteractionMode: 'drag' | 'twoClick' | 'deficit'
   onSolveSelect: (fromSp: number, toSp: number, worstDeficitMw: number) => void
   isLoading: boolean
+  inertiaEvents?: InertiaEvent[]
+  selectedInertiaEventSp?: number | null
+  onInertiaEventSelect?: (sp: number | null) => void
 }
 
 // ── Component ─────────────────────────────────────────────────────────────────
@@ -146,6 +155,7 @@ interface AreaChartProps {
 export default function AreaChart({
   area, settlementPeriods, areaRequirements, drafts, units,
   hiddenDraftIds, chartInteractionMode, onSolveSelect, isLoading,
+  inertiaEvents = [], selectedInertiaEventSp, onInertiaEventSelect,
 }: AreaChartProps) {
   const isDark = useDarkMode()
   const t = isDark ? DARK : LIGHT
@@ -187,6 +197,7 @@ export default function AreaChart({
     [drafts, hiddenDraftIds]
   )
 
+  const promotedActions = useMemo(() => drafts.filter(draft => draft.status === 'promoted').flatMap(draft => draft.actions), [drafts])
   const alreadyModelled = useMemo(() => new Set(
     drafts.filter(d => d.status === 'promoted').flatMap(d => d.actions.map(a => a.bmUnitId))
   ), [drafts])
@@ -201,7 +212,8 @@ export default function AreaChart({
   const chartData = useMemo(() => {
     return settlementPeriods.map((sp, index) => {
       const slotIdx     = sp.settlementPeriod
-      const requirement = areaRequirements.find(r => r.sp === slotIdx)?.requirement ?? 0
+      const requirementRow = areaRequirements.find(r => r.sp === slotIdx)
+      const requirement = requirementRow?.requirement ?? 0
       const availability = sp.areaAvailability?.[area.id] ?? 0
       const gap         = availability - requirement
 
@@ -214,6 +226,7 @@ export default function AreaChart({
       const point: Record<string, number | string | null> = {
         sp: slotIdx, label,
         requirement, availability, gap,
+        nationalDemand: area.id === 'inertia' && Number.isFinite(sp.demand) ? sp.demand : null,
         surplusShade: Math.max(0, gap),
         deficitShade: Math.min(0, gap),
       }
@@ -229,7 +242,7 @@ export default function AreaChart({
           a.fromPeriod <= slotIdx + 1 && (a.toPeriod === undefined || a.toPeriod >= slotIdx + 1)
         )
         if (covered) {
-          point[draft.id] = applyDraftToAreaBaseline(sp, availability, draft.actions, alreadyModelled, units, area.id)
+          point[draft.id] = applyDraftToAreaBaseline(sp, availability, draft.actions, alreadyModelled, units, area.id, promotedActions, Math.max(0, (requirementRow?.contracted ?? 0) - (requirementRow?.constrained ?? 0)))
         } else if (prevCovered || nextCovered) {
           point[draft.id] = availability
         } else {
@@ -239,7 +252,7 @@ export default function AreaChart({
 
       return point
     })
-  }, [settlementPeriods, areaRequirements, area.id, activeDrafts, alreadyModelled, units, firstTomorrowDate])
+  }, [settlementPeriods, areaRequirements, area.id, activeDrafts, alreadyModelled, units, firstTomorrowDate, promotedActions])
 
   // Must be before early return
   const deficitRanges = useMemo(() => findRanges(chartData as { gap: number }[], true),  [chartData])
@@ -282,6 +295,10 @@ export default function AreaChart({
     return isNaN(idx) ? null : idx
   }
 
+  function isInertiaMarker(event?: { target: EventTarget | null }) {
+    return event?.target instanceof Element && !!event.target.closest('[data-inertia-event-sp]')
+  }
+
   function fireSelection(idxA: number, idxB: number) {
     const lo = Math.min(idxA, idxB)
     const hi = Math.max(idxA, idxB)
@@ -297,7 +314,8 @@ export default function AreaChart({
 
   // ── Event handlers ────────────────────────────────────────────────────────
 
-  function handleMouseDown(e: { activeTooltipIndex?: unknown } | null) {
+  function handleMouseDown(e: { activeTooltipIndex?: unknown } | null, event?: { target: EventTarget | null }) {
+    if (isInertiaMarker(event)) return
     if (chartInteractionMode !== 'drag') return
     const idx = idxFromEvent(e); if (idx == null) return
     isDraggingRef.current = true; dragStartRef.current = idx
@@ -310,7 +328,8 @@ export default function AreaChart({
     setDragEnd(idx)
   }
 
-  function handleMouseUp(e: { activeTooltipIndex?: unknown } | null) {
+  function handleMouseUp(e: { activeTooltipIndex?: unknown } | null, event?: { target: EventTarget | null }) {
+    if (isInertiaMarker(event)) return
     if (chartInteractionMode !== 'drag' || !isDraggingRef.current) return
     dragFiredRef.current  = true
     isDraggingRef.current = false
@@ -324,7 +343,8 @@ export default function AreaChart({
     }
   }
 
-  function handleClick(e: { activeTooltipIndex?: unknown } | null) {
+  function handleClick(e: { activeTooltipIndex?: unknown } | null, event?: { target: EventTarget | null }) {
+    if (isInertiaMarker(event)) return
     const idx = idxFromEvent(e); if (idx == null) return
     if (chartInteractionMode === 'twoClick') {
       if (clickPhase === 0) {
@@ -356,6 +376,7 @@ export default function AreaChart({
   const selLo = dragStart != null && dragEnd != null ? Math.min(dragStart, dragEnd) : null
   const selHi = dragStart != null && dragEnd != null ? Math.max(dragStart, dragEnd) : null
   const tooltipRenderer = makeTooltip(area, activeDrafts, t, () => setTooltipHidden(true))
+  const selectedInertiaEvent = inertiaEvents.find(event => event.sp === selectedInertiaEventSp)
 
   return (
     <div style={{
@@ -395,6 +416,35 @@ export default function AreaChart({
         </div>
       </div>
 
+      {area.id === 'inertia' && inertiaEvents.length > 0 && (
+        <div className="inertia-event-key">
+          <span style={{ color: '#f59e0b' }}>▼</span> Desyncs / unexplained drops
+          <span className="schedule-hint">Select a marker to see units and forecast times</span>
+          <select className="reason-select" style={{ marginLeft: 'auto', width: 'auto', maxWidth: 260 }} aria-label="Inspect a desync or inertia drop" value={selectedInertiaEventSp ?? ''} onChange={event => onInertiaEventSelect?.(event.target.value ? Number(event.target.value) : null)}>
+            <option value="">Choose event…</option>
+            {inertiaEvents.map(event => <option key={event.sp} value={event.sp}>{new Date(event.time).toLocaleTimeString('en-GB', { timeZone: 'Europe/London', hour: '2-digit', minute: '2-digit' })} · {event.units.length ? `${event.units.length} unit${event.units.length === 1 ? '' : 's'} coming off` : 'Unexplained drop'}</option>)}
+          </select>
+        </div>
+      )}
+      {area.id === 'inertia' && selectedInertiaEvent && (
+        <div className="inertia-event-detail" role="region" aria-label="Inertia desync details">
+          <div className="inertia-event-detail-head">
+            <strong>{new Date(selectedInertiaEvent.time).toLocaleString('en-GB', { timeZone: 'Europe/London', day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' })}</strong>
+            <span>{selectedInertiaEvent.availabilityChange === null ? 'No preceding chart period' : `Chart change: ${selectedInertiaEvent.availabilityChange > 0 ? '+' : ''}${selectedInertiaEvent.availabilityChange.toLocaleString('en-GB', { maximumFractionDigits: 2 })} GVAs`}</span>
+            <button className="btn btn-ghost" type="button" aria-label="Close desync details" onClick={() => onInertiaEventSelect?.(null)}>✕</button>
+          </div>
+          {selectedInertiaEvent.units.length === 0 ? (
+            <p>No matching unit desync is identified in the available PN or promoted plans.</p>
+          ) : (
+            <div className="inertia-event-units">
+              {selectedInertiaEvent.units.map(unit => <span key={unit.bmUnitId}>
+                <strong>{unit.name}</strong> · {unit.source === 'forecast' ? 'Forecast off (PN)' : 'Modelled Desync'} · {unit.contributionGvas.toLocaleString('en-GB', { maximumFractionDigits: 2 })} GVAs estimated contribution
+              </span>)}
+            </div>
+          )}
+        </div>
+      )}
+
       <div style={{ flex: 1, minHeight: 0, cursor: 'crosshair' }}>
         <ResponsiveContainer width="100%" height="100%">
           <ComposedChart
@@ -425,6 +475,15 @@ export default function AreaChart({
               tickLine={{ stroke: t.grid }}
               label={{ value: area.unit, angle: -90, position: 'insideLeft', offset: 10, fontSize: 11, fill: t.axisText }}
             />
+            {area.id === 'inertia' && (
+              <YAxis
+                yAxisId="demand" orientation="right" width={70}
+                tickFormatter={formatYTick}
+                tick={{ fontSize: 11, fill: '#3b82f6' }}
+                axisLine={{ stroke: t.grid }} tickLine={{ stroke: t.grid }}
+                label={{ value: 'Demand (MW)', angle: 90, position: 'insideRight', offset: 6, fontSize: 11, fill: '#3b82f6' }}
+              />
+            )}
 
             {!tooltipHidden && (
               <Tooltip content={tooltipRenderer} wrapperStyle={{ pointerEvents: 'auto' }} />
@@ -477,6 +536,33 @@ export default function AreaChart({
               stroke={area.color} strokeWidth={2}
               dot={false} isAnimationActive={false} activeDot={{ r: 3 }}
             />
+
+            {/* National demand uses its own MW axis on Inertia. */}
+            {area.id === 'inertia' && (
+              <Line
+                yAxisId="demand" dataKey="nationalDemand" name="National demand (MW)"
+                stroke="#3b82f6" strokeWidth={2}
+                dot={false} isAnimationActive={false} connectNulls={false} activeDot={{ r: 3 }}
+              />
+            )}
+
+            {area.id === 'inertia' && inertiaEvents.map(event => {
+              const point = chartData.find(point => point.sp === event.sp)
+              if (!point) return null
+              const text = `${new Date(event.time).toLocaleTimeString('en-GB', { timeZone: 'Europe/London', hour: '2-digit', minute: '2-digit' })}: ${event.units.length > 0 ? `${event.units.length} unit${event.units.length === 1 ? '' : 's'} coming off` : 'Unexplained inertia drop'}`
+              return <ReferenceDot key={event.sp} x={point.label as string} y={point.availability as number} zIndex={2500}
+                shape={({ cx, cy }: { cx?: number; cy?: number }) => (
+                  <foreignObject x={(cx ?? 0) - 10} y={(cy ?? 0) - 10} width={20} height={20}>
+                    <button type="button" data-inertia-event-sp={event.sp} aria-label={text}
+                      title={`${text}${event.units.length > 0 ? `\n${event.units.map(unit => `${unit.name} (${unit.source === 'forecast' ? 'forecast off' : 'modelled'})`).join(', ')}` : ''}`}
+                      style={{ display: 'block', width: 20, height: 20, borderRadius: '50%', padding: 0, border: '2px solid #f59e0b', background: selectedInertiaEventSp === event.sp ? '#f59e0b' : t.bg, color: selectedInertiaEventSp === event.sp ? '#111827' : '#f59e0b', fontSize: 9, cursor: 'pointer' }}
+                      onMouseDown={click => click.stopPropagation()} onMouseUp={click => click.stopPropagation()}
+                      onClick={click => { click.stopPropagation(); onInertiaEventSelect?.(event.sp) }}>
+                      {event.units.length || '?'}
+                    </button>
+                  </foreignObject>
+                )} />
+            })}
 
             {/* Draft overlay lines */}
             {activeDrafts.map(draft => (

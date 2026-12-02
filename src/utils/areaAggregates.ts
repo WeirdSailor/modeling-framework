@@ -1,5 +1,5 @@
 import type { BMUnit, SettlementPeriodData, ModellingAction, AreaRequirementRow } from '@/models/types'
-import { actionTypeOf, areaDelta, covers } from '@/utils/actionEffects'
+import { actionTypeOf, areaDelta, covers, effectiveActionsAt } from '@/utils/actionEffects'
 
 // Fuel types that contribute inertia (synchronous machines only)
 const SYNCHRONOUS_FUEL_TYPES = new Set(['CCGT', 'NUCLEAR', 'NPSHYD', 'OCGT', 'PS', 'COAL'])
@@ -44,14 +44,15 @@ export function unitAreaContribution(
   }
 }
 
-// One action's contribution to an area in one SP. Start keeps the original promote-a-unit
-// formula; the other action types use actionEffects.areaDelta (which can be negative).
-function actionAreaContribution(
+// Start keeps the original promote-a-unit formula. Extend adds only when PN is off;
+// other action types use actionEffects.areaDelta (which can be negative).
+export function actionAreaContribution(
   action: ModellingAction,
   area: string,
   sp: SettlementPeriodData,
   units: BMUnit[]
 ): number {
+  if (actionTypeOf(action) === 'extend') return (sp.pn[action.bmUnitId] ?? 0) > 1 ? 0 : unitAreaContribution(action.bmUnitId, area, sp, units)
   if (actionTypeOf(action) === 'start') return unitAreaContribution(action.bmUnitId, area, sp, units)
   return areaDelta(action, area, sp, units.find(u => u.bmUnitId === action.bmUnitId))
 }
@@ -76,7 +77,7 @@ export function computeAreaAvailabilities(
 
       const seen = new Set<string>()
       let contribution = 0
-      for (const action of promotedActions) {
+      for (const action of effectiveActionsAt(promotedActions, spIdx)) {
         if (!covers(action, spIdx) || seen.has(action.bmUnitId)) continue
         seen.add(action.bmUnitId)
         contribution += actionAreaContribution(action, area, sp, units)
@@ -98,9 +99,16 @@ export function applyDraftToAreaBaseline(
   draftActions: ModellingAction[],
   alreadyModelled: Set<string>,
   units: BMUnit[],
-  area: string
+  area: string,
+  promotedActions?: ModellingAction[],
+  contractedBaseline?: number,
 ): number {
   if (area === 'margin') return baseAvailability
+  if (promotedActions && draftActions.some(action => actionTypeOf(action) === 'extend')) {
+    const before = effectiveActionsAt(promotedActions, sp.settlementPeriod).reduce((sum, action) => sum + actionAreaContribution(action, area, sp, units), 0)
+    const after = effectiveActionsAt([...promotedActions, ...draftActions], sp.settlementPeriod).reduce((sum, action) => sum + actionAreaContribution(action, area, sp, units), 0)
+    return contractedBaseline === undefined ? Math.max(0, baseAvailability + after - before) : Math.max(0, contractedBaseline + after)
+  }
   const spIdx = sp.settlementPeriod
   const seen = new Set<string>()
   let addition = 0

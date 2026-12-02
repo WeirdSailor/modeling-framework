@@ -1,6 +1,7 @@
 'use client'
 
 export const SCHEDULE_ACTION_CHOICES = [
+  { id: 'extendRun', label: 'Extend', actionType: 'extend' },
   { id: 'sync', label: 'Sync', actionType: 'start' },
   { id: 'deloadToSel', label: 'Deload to SEL', actionType: 'deload' },
   { id: 'deloadToZero', label: 'Deload to 0', actionType: 'deloadZero' },
@@ -10,14 +11,15 @@ export const SCHEDULE_ACTION_CHOICES = [
   { id: 'allocateToService', label: 'Allocate to Service', actionType: 'allocate' },
 ] as const
 
-export type ScheduleActionChoice = typeof SCHEDULE_ACTION_CHOICES[number]['id']
+export type ScheduleActionChoice = typeof SCHEDULE_ACTION_CHOICES[number]['id'] | 'perUnit'
 
 interface Props {
+  allowPerUnit?: boolean
   value: ScheduleActionChoice | ''
   onChange: (value: ScheduleActionChoice) => void
 }
 
-export default function ScheduleActionSelect({ value, onChange }: Props) {
+export default function ScheduleActionSelect({ value, onChange, allowPerUnit }: Props) {
   return (
     <label style={{ display: 'flex', flexDirection: 'column', gap: 4, fontSize: 12, color: 'var(--text-muted)' }}>
       Action
@@ -29,6 +31,7 @@ export default function ScheduleActionSelect({ value, onChange }: Props) {
         autoFocus
       >
         <option value="" disabled>Select an action</option>
+        {allowPerUnit && <option value="perUnit">Use each unit’s planned action</option>}
         {SCHEDULE_ACTION_CHOICES.map(choice => <option key={choice.id} value={choice.id}>{choice.label}</option>)}
       </select>
     </label>

@@ -8,6 +8,7 @@ import { computeAggregates } from '@/utils/margin'
 import { computeAreaAvailabilities } from '@/utils/areaAggregates'
 import { actionTypeOf, isCandidate, slotValues } from '@/utils/actionEffects'
 import { toModellingActions } from '@/utils/workingPlan'
+import { inertiaActionAssessment } from '@/utils/inertiaScheduling'
 import { scheduleAvailability } from '@/utils/scheduleAvailability'
 import { classifyCandidates, type PromotionFilters } from '@/utils/candidateFilters'
 
@@ -77,7 +78,7 @@ interface ModellingState {
   workingPlans: Partial<Record<UserId, WorkingPlanAction[]>>
   workingPlanWindow: { fromPeriod: number; toPeriod: number }
   setWorkingPlanWindow: (fromPeriod: number, toPeriod: number) => void
-  addToWorkingPlan: (items: { bmUnitId: string; actionType: ActionType }[], reasonCode?: ModellingAction['reasonCode']) => number
+  addToWorkingPlan: (items: ({ bmUnitId: string; actionType: ActionType } & Partial<Pick<WorkingPlanAction, 'fromPeriod' | 'toPeriod' | 'outputLevel' | 'operationType' | 'schedulingContext' | 'schedulingReference'>>)[], reasonCode?: ModellingAction['reasonCode']) => number
   updateWorkingPlanAction: (bmUnitId: string, patch: WorkingPlanPatch) => void
   removeFromWorkingPlan: (bmUnitId: string) => void
   clearWorkingPlan: () => void
@@ -157,14 +158,15 @@ export const useModellingStore = create<ModellingState>((set, get) => ({
     const { fromPeriod, toPeriod } = state.workingPlanWindow
     const sp = state.settlementPeriods.find(s => s.settlementPeriod === fromPeriod)
     const added: WorkingPlanAction[] = []
-    for (const { bmUnitId, actionType } of items) {
+    for (const item of items) {
+      const { bmUnitId, actionType } = item
       if (existing.has(bmUnitId)) continue
       existing.add(bmUnitId)
       const unit = state.units.find(u => u.bmUnitId === bmUnitId)
       const outputLevel = actionType !== 'start'
         ? 0
         : sp ? slotValues(bmUnitId, sp, unit).startMel : (unit?.registeredCapacity ?? 0)
-      added.push({ bmUnitId, actionType, fromPeriod, toPeriod, outputLevel, reasonCode, timestamp: new Date() })
+      added.push({ fromPeriod, toPeriod, outputLevel, reasonCode, ...item, timestamp: new Date() })
     }
     if (added.length > 0) set(s => withPlan(s, plan => [...plan, ...added]))
     return added.length
@@ -216,8 +218,8 @@ export const useModellingStore = create<ModellingState>((set, get) => ({
           actionType: selectedAction,
           allocatedService: service,
           serviceCapacityMw: selectedAction === 'allocate' ? spareMw : selectedAction === 'unusable' ? 0 : undefined,
-          outputLevel: selectedAction === 'start'
-            ? actionTypeOf(action) === 'start' ? action.outputLevel : slotValues(action.bmUnitId, sp, unit).startMel
+          outputLevel: selectedAction === 'start' || selectedAction === 'extend'
+            ? actionTypeOf(action) === selectedAction ? action.outputLevel : selectedAction === 'extend' ? unit.sel ?? slotValues(action.bmUnitId, sp, unit).startMel : slotValues(action.bmUnitId, sp, unit).startMel
             : selectedAction === 'deload' ? slotValues(action.bmUnitId, sp, unit).sel : 0,
         }
       })
@@ -225,6 +227,14 @@ export const useModellingStore = create<ModellingState>((set, get) => ({
         throw new Error(`${ACTION_TYPE_LABELS[selectedAction]} is not applicable to ${invalid.join(', ')} at their selected From times. No units were promoted.`)
       }
     }
+    const promoted = state.drafts.filter(draft => draft.status === 'promoted').flatMap(draft => draft.actions)
+    const timingErrors = plan.flatMap(action => {
+      if (actionTypeOf(action) !== 'extend' && !(action.schedulingContext === 'inertia' && actionTypeOf(action) === 'start')) return []
+      const unit = state.units.find(u => u.bmUnitId === action.bmUnitId)
+      if (!unit) return [`${action.bmUnitId}: unit data missing.`]
+      return inertiaActionAssessment(action, unit, state.settlementPeriods, promoted).errors.map(error => `${unit.nationalGridBmUnit}: ${error}`)
+    })
+    if (timingErrors.length > 0) throw new Error(`${timingErrors.join(' ')} No units were promoted.`)
     const { actions, unitNotes } = toModellingActions(plan)
     const id = crypto.randomUUID()
     const draft: DraftPlan = {

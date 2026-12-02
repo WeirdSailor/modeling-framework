@@ -30,10 +30,12 @@ import type { DrillDownEvent } from '@/dashboard2/types'
 import ConstraintsDetailPage from '@/components/ConstraintsDetailPage'
 import OperationalAreaDetailPage from '@/components/OperationalAreaDetailPage'
 import ScheduleTab from '@/components/schedule/ScheduleTab'
+import type { CandidateGroup } from '@/components/schedule/candidateGroups'
 import type { ScheduleFilters } from '@/utils/candidateFilters'
 import { workingPlanAsDraft, workingPlanDraftId } from '@/utils/workingPlan'
 import { useAreaSources } from '@/dashboard2/state/areaSources'
 import AreaChart from '@/components/AreaChart'
+import InertiaChartViews from '@/components/InertiaChartViews'
 import type { AreaId } from '@/config/areas'
 import { AREAS, getArea } from '@/config/areas'
 import { computeAreaStatus } from '@/utils/areaAggregates'
@@ -106,6 +108,7 @@ export default function Home() {
     typeFilter: new Set(), gspFilter: {}, asFilter: { sr: false, qr: false },
     deRatePct: 0, priceThreshold: '', selectedCard: 'usable',
   })
+  const [scheduleCandidateGroups, setScheduleCandidateGroups] = useState<Partial<Record<UserId, CandidateGroup>>>({})
   const [batteryGspFilter, setBatteryGspFilter] = useState<Record<string, 'include' | 'exclude'>>({})
   const [batteryAsFilter, setBatteryAsFilter] = useState<AsServicesFilter>({ sr: false, qr: false })
   const [batteryTfIndex, setBatteryTfIndex] = useState(0)
@@ -114,6 +117,7 @@ export default function Home() {
   const [solveTarget, setSolveTarget] = useState<{
     fromSp: number
     toSp: number
+    area: AreaId
     worstDeficitMw: number
     adjustedMw: number
   } | null>(null)
@@ -270,14 +274,14 @@ export default function Home() {
   }, [])
 
   const handleSolveSelect = useCallback((fromSp: number, toSp: number, worstDeficitMw: number) => {
-    setSolveTarget({ fromSp, toSp, worstDeficitMw, adjustedMw: Math.abs(worstDeficitMw) })
+    setSolveTarget({ area: 'margin', fromSp, toSp, worstDeficitMw, adjustedMw: Math.abs(worstDeficitMw) })
     setSolvePanelVisible(true)
   }, [])
 
   const handleAreaSolveSelect = useCallback((fromSp: number, toSp: number, worstDeficitMw: number) => {
-    setSolveTarget({ fromSp, toSp, worstDeficitMw, adjustedMw: Math.abs(worstDeficitMw) })
+    setSolveTarget({ area: activeAreaTab, fromSp, toSp, worstDeficitMw, adjustedMw: Math.abs(worstDeficitMw) })
     setSolvePanelVisible(true)
-  }, [])
+  }, [activeAreaTab])
 
   const handleSolveMwChange = useCallback((mw: number) => {
     setSolveTarget(t => t ? { ...t, adjustedMw: Math.max(1, mw) } : t)
@@ -287,6 +291,7 @@ export default function Home() {
     if (!solveTarget) return
     if (tweaks.solveDestination === 'schedule') {
       setWorkingPlanWindow(solveTarget.fromSp, solveTarget.toSp)
+      setScheduleCandidateGroups(prev => ({ ...prev, [currentUser]: solveTarget.area === 'inertia' ? 'inertia' : 'syncs' }))
       setSolvePanelVisible(false)
       setClearSelectionKey(k => k + 1)
       setScenario(getArea(activeAreaTab).defaultScenario)
@@ -299,7 +304,7 @@ export default function Home() {
     setClearSelectionKey(k => k + 1)
     setScenario(getArea(activeAreaTab).defaultScenario)
     setActiveTab('workspace')
-  }, [solveTarget, createDraft, updateDraftWindow, setScenario, activeAreaTab, tweaks.solveDestination, setWorkingPlanWindow])
+  }, [solveTarget, createDraft, updateDraftWindow, setScenario, activeAreaTab, tweaks.solveDestination, setWorkingPlanWindow, currentUser])
 
   const handleDashboardTileClick = useCallback((area: AreaId) => {
     setActiveAreaTab(area)
@@ -310,6 +315,14 @@ export default function Home() {
   const [constraintsSpCount, setConstraintsSpCount] = useState(8)
   const [dashboardDetail, setDashboardDetail] = useState<DrillDownEvent | null>(null)
   const handleDashboard2DrillDown = useCallback((e: DrillDownEvent) => {
+    if (e.areaId === 'posMargin' || e.areaId === 'negMargin') {
+      handleDashboardTileClick('margin')
+      return
+    }
+    if (e.areaId === 'inertia') {
+      handleDashboardTileClick('inertia')
+      return
+    }
     if (e.areaId !== 'constraints') {
       setDashboardDetail(e)
       setActiveTab('areaDetail')
@@ -320,7 +333,7 @@ export default function Home() {
       if (sps > 0) setConstraintsSpCount(sps)
     }
     setActiveTab('constraints')
-  }, [])
+  }, [handleDashboardTileClick])
 
   // ── derived data ──
   const activeDraft = drafts.find(d => d.id === activeDraftId) ?? null
@@ -764,6 +777,9 @@ export default function Home() {
         {activeTab === 'schedule' && (
           <ScheduleTab
             picker={tweaks.schedulePicker}
+            historical={dataMode === 'historical'}
+            candidateGroup={scheduleCandidateGroups[currentUser] ?? 'syncs'}
+            onCandidateGroupChange={group => setScheduleCandidateGroups(prev => ({ ...prev, [currentUser]: group }))}
             scenario={scenario}
             filters={scheduleFilters}
             onFiltersChange={setScheduleFilters}
@@ -771,6 +787,7 @@ export default function Home() {
             reservePct={tweaks.reservePct}
             reasonCode={SCENARIO_REASON[scenario] ?? 'MARGIN'}
             solveMw={solveTarget?.adjustedMw ?? null}
+            solveUnit={solveTarget ? getArea(solveTarget.area).unit : 'MW'}
             showOnCharts={!hiddenDraftIds.has(workingPlanDraftId(currentUser))}
             onToggleShowOnCharts={() => toggleDraftChartVisibility(workingPlanDraftId(currentUser))}
             onWindowEdited={() => setSolveTarget(null)}
@@ -937,8 +954,9 @@ export default function Home() {
               {activeAreaTab !== 'margin' && (() => {
                 const areaConfig = getArea(activeAreaTab)
                 const reqs = areaRequirements[activeAreaTab] ?? []
+                const ChartView = activeAreaTab === 'inertia' ? InertiaChartViews : AreaChart
                 return (
-                  <AreaChart
+                  <ChartView
                     area={areaConfig}
                     settlementPeriods={settlementPeriods}
                     areaRequirements={reqs}
@@ -971,7 +989,7 @@ export default function Home() {
                   if (lbl === 'To')            val = fmtSlot(solveTarget.toSp)
                   if (lbl === 'Duration')      val = dur < 60 ? `${dur} min` : `${(dur / 60).toFixed(1)} h`
                   if (lbl === 'Worst Shortfall') {
-                    val = `${Math.round(solveTarget.worstDeficitMw).toLocaleString('en-GB')} MW`
+                    val = `${Math.abs(solveTarget.worstDeficitMw).toLocaleString('en-GB', { maximumFractionDigits: 2 })} ${getArea(solveTarget.area).unit}`
                     color = '#ef4444'
                   }
                 }

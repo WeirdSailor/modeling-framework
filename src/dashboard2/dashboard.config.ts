@@ -36,7 +36,7 @@ export const AREA_CONFIG: AreaConfig[] = [
   { id: 'posMargin',       label: '+ve Marg', ariaName: '+ve margin',      kind: 'line',  bandAbove: 10000, bandBelow: 2000, tight: 500, unit: 'MW' },
   { id: 'negMargin',       label: '-ve Marg', ariaName: '−ve margin',      kind: 'line',  bandAbove: 2000, bandBelow: 2000, tight: 500, unit: 'MW' },
   { id: 'constraints',     label: 'Constr.',  ariaName: 'Constraints',     kind: 'strip', noun: 'constraint', unit: '',   actionsSource: 'none' },
-  { id: 'inertia',         label: 'Inetria',  ariaName: 'Inertia',         kind: 'line',  bandAbove: 40,   bandBelow: 40,   tight: 6,   unit: 'GVA·s' },
+  { id: 'inertia',         label: 'Inertia',  ariaName: 'Inertia',         kind: 'line',  bandAbove: 40,   bandBelow: 40,   tight: 6,   unit: 'GVA·s' },
   { id: 'reserve',         label: 'Reserve',  ariaName: 'Reserve',         kind: 'strip', noun: 'product', unit: 'MW', actionsSource: 'none' },
   { id: 'response',        label: 'Resp',     ariaName: 'Response',        kind: 'strip', noun: 'product', unit: 'MW', actionsSource: 'none' },
   { id: 'largestLoss',     label: 'Lrg Loss', ariaName: 'Largest loss',    kind: 'line',  bandAbove: 1000, bandBelow: 1000, tight: 100, unit: 'MW' },

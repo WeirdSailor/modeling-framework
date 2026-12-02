@@ -53,6 +53,7 @@ export function isCandidate(type: ActionType, bmUnitId: string, sp: SlotData, un
   const v = slotValues(bmUnitId, sp, unit)
   const running = v.pn > RUNNING_MW
   switch (type) {
+    case 'extend':   return true // window continuity is validated by inertiaScheduling
     case 'start':    return !running
     case 'deload':   return running && unit?.sel !== undefined && v.pn > unit.sel
     case 'deloadZero': return running
@@ -72,6 +73,7 @@ export function marginDelta(
   const v = slotValues(action.bmUnitId, sp, unit)
   const running = v.pn > RUNNING_MW
   switch (actionTypeOf(action)) {
+    case 'extend':
     case 'start':    return running ? ZERO : { emx: v.startMel, eol: action.outputLevel, emi: v.sel }
     case 'deload':   return running && v.pn > v.sel ? { emx: 0, eol: -(v.pn - v.sel), emi: 0 } : ZERO
     case 'deloadZero': return running ? { emx: 0, eol: -v.pn, emi: 0 } : ZERO
@@ -93,7 +95,7 @@ export function areaDelta(
   unit: UnitInfo | undefined,
 ): number {
   const type = actionTypeOf(action)
-  if (type === 'start' || area === 'margin') return 0
+  if (type === 'start' || type === 'extend' || area === 'margin') return 0
   const v = slotValues(action.bmUnitId, sp, unit)
   if (v.pn <= RUNNING_MW) return 0
   const headroomArea = RESERVE_AREAS.has(area)
@@ -116,6 +118,7 @@ export function areaDelta(
 export function changeMw(type: ActionType, bmUnitId: string, sp: SlotData, unit: UnitInfo | undefined): number {
   const v = slotValues(bmUnitId, sp, unit)
   switch (type) {
+    case 'extend':
     case 'start':    return v.startMel
     case 'deload':   return 0 - Math.max(0, v.pn - v.sel)  // 0 - x avoids returning -0
     case 'deloadZero': return 0 - v.pn
@@ -124,4 +127,19 @@ export function changeMw(type: ActionType, bmUnitId: string, sp: SlotData, unit:
     case 'unusable': return 0
     case 'allocate': return Math.max(0, v.mel - v.pn)
   }
+}
+
+/** First covered action wins, except Extend run can delay an existing Desync.
+ * The original action remains stored and resumes after the extension window ends.
+ */
+export function effectiveActionsAt(actions: ModellingAction[], slot: number): ModellingAction[] {
+  const byUnit = new Map<string, ModellingAction>()
+  for (const action of actions) {
+    if (!covers(action, slot)) continue
+    const previous = byUnit.get(action.bmUnitId)
+    if (!previous || (actionTypeOf(previous) === 'desync' && actionTypeOf(action) === 'extend')) {
+      byUnit.set(action.bmUnitId, action)
+    }
+  }
+  return [...byUnit.values()]
 }
